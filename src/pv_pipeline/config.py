@@ -50,6 +50,22 @@ class Settings:
         default_factory=lambda: os.getenv("CTGOV_UPDATED_SINCE", "2024-01-01")
     )
 
+    # RxNav / RxNorm (Phase 2). No key required; this is politeness.
+    rxnorm_rate_limit_per_min: int = field(
+        default_factory=lambda: _int("RXNORM_RATE_LIMIT_PER_MIN", 20)
+    )
+
+    # Entity resolution knobs
+    er_match_threshold: float = field(
+        default_factory=lambda: float(os.getenv("ER_MATCH_THRESHOLD", "0.85"))
+    )
+    er_max_candidates: int = field(
+        default_factory=lambda: _int("ER_MAX_CANDIDATES", 50)
+    )
+    er_min_shared_blocks: int = field(
+        default_factory=lambda: _int("ER_MIN_SHARED_BLOCKS", 2)
+    )
+
     # Ingestion
     max_records_per_drug: int = field(default_factory=lambda: _int("MAX_RECORDS_PER_DRUG", 1000))
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").upper())

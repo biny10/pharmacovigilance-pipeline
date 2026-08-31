@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from dataclasses import replace
 from datetime import date, datetime
 
 from . import db, ingest
 from .config import Settings, load_drugs
+from .er import mentions, resolve, vocabulary
 from .logging_setup import configure_logging
 
 log = logging.getLogger("pv_pipeline.cli")
@@ -61,6 +63,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("stats", help="print row counts and the run ledger")
+
+    # ---- Phase 2 ----
+    sub.add_parser("ingest-rxnorm", help="pull the RxNorm vocabulary from RxNav")
+    sub.add_parser(
+        "extract-mentions", help="lift distinct drug names out of the raw layer"
+    )
+    res = sub.add_parser("resolve", help="run entity resolution against RxNorm")
+    res.add_argument("--threshold", type=float, help="min score to accept a link")
+    res.add_argument("--max-candidates", type=int, help="cap candidates per mention")
+    res.add_argument(
+        "--min-shared", type=int, help="min shared block keys to be a candidate"
+    )
     return parser
 
 
@@ -111,6 +125,31 @@ def cmd_stats(conn) -> None:
     print()
 
 
+def cmd_resolve(conn, settings: Settings) -> int:
+    """Run the resolution pipeline and print the numbers that matter."""
+    try:
+        result = resolve.run_resolution(conn, settings)
+    except NotImplementedError as exc:
+        log.error("not implemented yet: %s", exc)
+        log.error("see PHASE2.md - run `pytest -rx` for the remaining work")
+        return 2
+
+    metrics = result["metrics"]
+    print("\nblocking")
+    print(f"  mentions          {result['mentions']:>12,}")
+    print(f"  concepts          {result['concepts']:>12,}")
+    print(f"  full cross product{result['full_pairs']:>12,}")
+    print(f"  candidate pairs   {result['candidate_pairs']:>12,}")
+    print(f"  reduction ratio   {result['reduction_ratio']:>12.4%}")
+    print(f"  blocking recall   {result['blocking_recall']:>12.4f}   <- ceiling on recall")
+
+    print(f"\nresolution vs {result['gold_size']:,} FDA silver labels")
+    print(f"  {metrics.format()}")
+    print("\n(silver labels are FDA's own annotation and are themselves imperfect;")
+    print(" hand-label a sample of the unannotated tail before quoting a headline F1)\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = Settings()
@@ -125,6 +164,33 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "stats":
             cmd_stats(conn)
             return 0
+
+        if args.command == "ingest-rxnorm":
+            db.apply_migrations(conn)
+            total = vocabulary.ingest_vocabulary(conn, settings)
+            log.info("rxnorm vocabulary loaded concepts=%d", total)
+            return 0
+
+        if args.command == "extract-mentions":
+            db.apply_migrations(conn)
+            total = mentions.extract_mentions(conn)
+            log.info("mentions extracted distinct=%d", total)
+            return 0
+
+        if args.command == "resolve":
+            db.apply_migrations(conn)
+            overrides = {
+                k: v
+                for k, v in (
+                    ("er_match_threshold", args.threshold),
+                    ("er_max_candidates", args.max_candidates),
+                    ("er_min_shared_blocks", args.min_shared),
+                )
+                if v is not None
+            }
+            if overrides:
+                settings = replace(settings, **overrides)
+            return cmd_resolve(conn, settings)
 
         # ingest
         db.apply_migrations(conn)
