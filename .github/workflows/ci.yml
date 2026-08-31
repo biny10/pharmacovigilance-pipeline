@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: pytest
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bring up Postgres and apply the schema
+        run: |
+          cp .env.example .env
+          docker compose up -d postgres
+          docker compose run --rm ingest init-db
+
+      - name: Verify the raw tables exist
+        run: |
+          docker compose exec -T postgres psql -U pv -d pharmacovigilance -c "\dt raw.*"
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

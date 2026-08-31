@@ -1,0 +1,34 @@
+# Drug watchlist for Phase 1 ingestion.
+# Deliberately narrow (SPEC.md scope rule #3): 30 drugs, widen later.
+# One generic name per line; blank lines and '#' comments ignored.
+
+atorvastatin
+lisinopril
+levothyroxine
+metformin
+amlodipine
+metoprolol
+albuterol
+omeprazole
+losartan
+gabapentin
+sertraline
+montelukast
+escitalopram
+rosuvastatin
+bupropion
+furosemide
+pantoprazole
+trazodone
+duloxetine
+prednisone
+tramadol
+warfarin
+clopidogrel
+apixaban
+rivaroxaban
+insulin glargine
+semaglutide
+adalimumab
+methotrexate
+hydrochlorothiazide

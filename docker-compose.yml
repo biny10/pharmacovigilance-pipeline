@@ -1,0 +1,50 @@
+name: pharmacovigilance
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pv-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pharmacovigilance}
+      POSTGRES_USER: ${POSTGRES_USER:-pv}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pv_local_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs only on first boot of an empty volume. The app also applies these
+      # migrations at startup, so a pre-existing volume is not a problem.
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pv} -d ${POSTGRES_DB:-pharmacovigilance}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  ingest:
+    build: .
+    container_name: pv-ingest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-pharmacovigilance}
+      POSTGRES_USER: ${POSTGRES_USER:-pv}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pv_local_dev}
+      OPENFDA_API_KEY: ${OPENFDA_API_KEY:-}
+      OPENFDA_RATE_LIMIT_PER_MIN: ${OPENFDA_RATE_LIMIT_PER_MIN:-40}
+      CTGOV_RATE_LIMIT_PER_MIN: ${CTGOV_RATE_LIMIT_PER_MIN:-60}
+      CTGOV_UPDATED_SINCE: ${CTGOV_UPDATED_SINCE:-2024-01-01}
+      MAX_RECORDS_PER_DRUG: ${MAX_RECORDS_PER_DRUG:-200}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # `docker compose up` does a small demonstration pull and exits.
+    # For a full run: docker compose run --rm ingest ingest --limit 1000
+    command: ["ingest", "--source", "all", "--limit", "200"]
+    restart: "no"
+
+volumes:
+  pgdata:

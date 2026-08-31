@@ -1,0 +1,5 @@
+# Normalize to LF in the repository. The image and CI both build on Linux;
+# checking in CRLF breaks shell scripts and makes diffs noisy.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
