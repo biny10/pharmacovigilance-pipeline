@@ -94,8 +94,42 @@ not a great F1.
 
 **Gold — expensive, small, honest.** Hand-label ~200 pairs sampled from the
 4,357 mentions FDA left unmapped. That is where the real difficulty lives, and
-where your resolver earns its keep. Insert into `er.eval_label` with
-`source = 'hand'`.
+where your resolver earns its keep.
+
+```bash
+python -m pv_pipeline label            # interactive, resumable, 200 by default
+```
+
+Stratified 40/30/30 across frequent, mid, and rare mentions, so the set isn't
+swamped by one-off junk. The sample is seeded, so it can be regenerated and
+audited. Progress saves after every label; `q` quits, and re-running picks up
+where you left off. `--no-suggest` labels blind.
+
+**Do this before you run `resolve`.** Labels created after you have seen your
+resolver's output drift toward agreeing with it, and you will not notice it
+happening. Labeling first is what makes the number mean something.
+
+Suggestions come from RxNav's `approximateTerm` — a *different* matcher than
+the one you are building, so it is a legitimate aid. But you are the labeler.
+Accepting its answer uncritically turns your gold set into a measurement of
+how well you imitate RxNav.
+
+What the first sample actually looks like:
+
+| Mention | RxNav suggests | The judgment |
+|---|---|---|
+| `TAMOXIFEN` | tamoxifen | Trivial. FDA simply never annotated it. |
+| `WELCHOL` | Welchol | Easy brand match. |
+| `FLIXONASE` | Flonase (8.4) | International vs. US brand for the same steroid. Is Flonase the right label, or the ingredient fluticasone? Your call, and worth a note. |
+| `URSOFALK` | *nothing* | European brand for ursodiol. |
+| `BESACOLIN` | *nothing* | Japanese brand for bethanechol. |
+
+The tail is dominated by **non-US brand names** — the same pattern as TAHOR
+and ZARATOR. This is the finding that makes Phase 2 interesting: the residue
+FDA could not resolve is largely foreign brands, which no string metric can
+reach. Deciding what to do about that (a brand synonym source? accept the
+ceiling and report it?) is a real engineering judgment, and describing it well
+is worth more than a slightly higher F1.
 
 Report both numbers separately. "F1 0.94 on silver, 0.71 on hand-labeled hard
 cases" is a far more credible claim than a single unqualified figure, and it

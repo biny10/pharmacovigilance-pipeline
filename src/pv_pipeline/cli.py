@@ -15,7 +15,8 @@ from datetime import date, datetime
 
 from . import db, ingest
 from .config import Settings, load_drugs
-from .er import mentions, resolve, vocabulary
+from .er import labeling, mentions, resolve, vocabulary
+from .http import HttpClient
 from .logging_setup import configure_logging
 
 log = logging.getLogger("pv_pipeline.cli")
@@ -69,6 +70,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "extract-mentions", help="lift distinct drug names out of the raw layer"
     )
+    lab = sub.add_parser(
+        "label", help="hand-label a gold evaluation sample (interactive)"
+    )
+    lab.add_argument("--count", type=int, default=200, help="sample size (default 200)")
+    lab.add_argument(
+        "--seed", type=int, default=labeling.DEFAULT_SEED, help="sampling seed"
+    )
+    lab.add_argument(
+        "--no-suggest",
+        action="store_true",
+        help="do not query RxNav for suggestions - label blind",
+    )
+
     res = sub.add_parser("resolve", help="run entity resolution against RxNorm")
     res.add_argument("--threshold", type=float, help="min score to accept a link")
     res.add_argument("--max-candidates", type=int, help="cap candidates per mention")
@@ -125,6 +139,105 @@ def cmd_stats(conn) -> None:
     print()
 
 
+LABEL_HELP = """
+  1-9      accept that suggestion
+  <rxcui>  type an RxCUI directly
+  n        no correct concept exists (the resolver should abstain here)
+  s        skip, decide later
+  ?        show this help
+  q        save and quit
+"""
+
+
+def cmd_label(conn, settings: Settings, args) -> int:
+    """Interactive hand-labeling of the gold evaluation set."""
+    sample = labeling.sample_for_labeling(conn, count=args.count, seed=args.seed)
+    if not sample:
+        print("\nNothing left to label - every sampled mention already has a hand label.")
+        print(f"progress: {labeling.labeling_progress(conn)}\n")
+        return 0
+
+    http = None if args.no_suggest else HttpClient(
+        rate_limit_per_min=settings.rxnorm_rate_limit_per_min
+    )
+
+    print(f"\nLabeling {len(sample)} mentions FDA could not resolve.")
+    print("Suggestions come from RxNav's approximate matcher - a different")
+    print("algorithm than yours. Check them. When it is wrong, that is the")
+    print("interesting case, so label what is true and not what it said.")
+    print(LABEL_HELP)
+
+    done = 0
+    try:
+        for position, item in enumerate(sample, start=1):
+            print("=" * 68)
+            print(
+                f"[{position}/{len(sample)}]  {item.stratum}  "
+                f"({item.occurrences} report{'s' if item.occurrences != 1 else ''})"
+            )
+            print(f"\n  {item.raw_text}\n")
+
+            suggestions: list[tuple[str, str, float]] = []
+            if http is not None:
+                try:
+                    suggestions = labeling.suggest_concepts(http, conn, item.raw_text)
+                except Exception as exc:  # noqa: BLE001 - suggestions are optional
+                    log.warning("suggestion lookup failed: %s", exc)
+            for i, (rxcui, name, score) in enumerate(suggestions, start=1):
+                print(f"   {i}  {rxcui:<10} {name[:44]:<46} {score:>6.1f}")
+            if not suggestions:
+                print("   (no suggestions)")
+
+            while True:
+                try:
+                    answer = input("\n> ").strip()
+                except EOFError:
+                    raise KeyboardInterrupt from None
+
+                if answer == "q":
+                    raise KeyboardInterrupt
+                if answer == "s" or answer == "":
+                    break
+                if answer == "?":
+                    print(LABEL_HELP)
+                    continue
+                if answer == "n":
+                    labeling.save_label(conn, item.mention_id, None, is_match=False)
+                    done += 1
+                    break
+                if answer.isdigit() and 1 <= int(answer) <= len(suggestions):
+                    rxcui, name, _ = suggestions[int(answer) - 1]
+                    labeling.save_label(conn, item.mention_id, rxcui, is_match=True)
+                    print(f"   -> {rxcui} {name}")
+                    done += 1
+                    break
+                # Treat anything else as a literal RxCUI.
+                name = labeling.concept_exists(conn, answer)
+                if name is None:
+                    print(
+                        f"   {answer!r} is not in the local vocabulary. "
+                        "Enter a suggestion number, another RxCUI, n, s, or q."
+                    )
+                    continue
+                labeling.save_label(conn, item.mention_id, answer, is_match=True)
+                print(f"   -> {answer} {name}")
+                done += 1
+                break
+    except KeyboardInterrupt:
+        print("\n\nstopped - progress is saved after every label")
+    finally:
+        if http is not None:
+            http.close()
+
+    progress = labeling.labeling_progress(conn)
+    print(
+        f"\nlabeled this session: {done}    "
+        f"gold set total: {progress['labeled']} "
+        f"({progress['matched']} matched, {progress['no_match']} no-match)\n"
+    )
+    return 0
+
+
 def cmd_resolve(conn, settings: Settings) -> int:
     """Run the resolution pipeline and print the numbers that matter."""
     try:
@@ -134,7 +247,6 @@ def cmd_resolve(conn, settings: Settings) -> int:
         log.error("see PHASE2.md - run `pytest -rx` for the remaining work")
         return 2
 
-    metrics = result["metrics"]
     print("\nblocking")
     print(f"  mentions          {result['mentions']:>12,}")
     print(f"  concepts          {result['concepts']:>12,}")
@@ -143,10 +255,21 @@ def cmd_resolve(conn, settings: Settings) -> int:
     print(f"  reduction ratio   {result['reduction_ratio']:>12.4%}")
     print(f"  blocking recall   {result['blocking_recall']:>12.4f}   <- ceiling on recall")
 
-    print(f"\nresolution vs {result['gold_size']:,} FDA silver labels")
-    print(f"  {metrics.format()}")
-    print("\n(silver labels are FDA's own annotation and are themselves imperfect;")
-    print(" hand-label a sample of the unannotated tail before quoting a headline F1)\n")
+    print(f"\nsilver: {result['silver_size']:,} FDA-annotated mentions (easy, biased)")
+    print(f"  {result['metrics'].format()}")
+
+    gold_metrics = result.get("gold_metrics")
+    if gold_metrics is None:
+        print("\ngold: no hand labels yet")
+        print("  run `python -m pv_pipeline label` first - silver alone flatters you,")
+        print("  because FDA only annotated the surface forms it could resolve.")
+    else:
+        print(f"\ngold: {result['gold_size']:,} hand-labeled mentions (hard, honest)")
+        print(f"  {gold_metrics.format()}")
+        if result.get("gold_blocking_recall") is not None:
+            print(f"  blocking recall {result['gold_blocking_recall']:.4f}")
+        print("\nQuote both numbers. The gap between them is the real finding.")
+    print()
     return 0
 
 
@@ -176,6 +299,10 @@ def main(argv: list[str] | None = None) -> int:
             total = mentions.extract_mentions(conn)
             log.info("mentions extracted distinct=%d", total)
             return 0
+
+        if args.command == "label":
+            db.apply_migrations(conn)
+            return cmd_label(conn, settings, args)
 
         if args.command == "resolve":
             db.apply_migrations(conn)

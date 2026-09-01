@@ -21,7 +21,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ..config import Settings
-from . import blocking, evaluate, mentions, normalize, scoring, vocabulary
+from . import blocking, evaluate, labeling, mentions, normalize, scoring, vocabulary
 
 log = logging.getLogger(__name__)
 
@@ -169,10 +169,20 @@ def run_resolution(conn: psycopg.Connection, settings: Settings) -> dict[str, An
         candidates, stats = build_candidates(conn, settings)
         predictions = score_and_decide(conn, settings, candidates, run_id)
 
-        gold = mentions.silver_labels(conn)
-        metrics = evaluate.evaluate(predictions, gold)
-        block_recall = evaluate.blocking_recall(
-            {m: set(c) for m, c in candidates.items()}, gold
+        candidate_sets = {m: set(c) for m, c in candidates.items()}
+
+        # Silver: FDA's own annotation. Free and plentiful, but biased toward
+        # the easy cases, because FDA only annotates what it could resolve.
+        silver = mentions.silver_labels(conn)
+        metrics = evaluate.evaluate(predictions, silver)
+        block_recall = evaluate.blocking_recall(candidate_sets, silver)
+
+        # Gold: your hand labels, drawn from the tail FDA could not resolve.
+        # Smaller, harder, and the number worth quoting.
+        gold = labeling.gold_labels(conn)
+        gold_metrics = evaluate.evaluate(predictions, gold) if gold else None
+        gold_block_recall = (
+            evaluate.blocking_recall(candidate_sets, gold) if gold else None
         )
 
         conn.execute(
@@ -206,5 +216,11 @@ def run_resolution(conn: psycopg.Connection, settings: Settings) -> dict[str, An
         **stats,
         "blocking_recall": round(block_recall, 4),
         "metrics": metrics,
+        "silver_size": len(silver),
+        "gold_metrics": gold_metrics,
         "gold_size": len(gold),
+        "gold_blocking_recall": (
+            round(gold_block_recall, 4) if gold_block_recall is not None else None
+        ),
+        "predictions": predictions,
     }
